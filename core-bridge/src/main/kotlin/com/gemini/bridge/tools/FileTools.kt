@@ -28,24 +28,25 @@ class ReadFileTool(private val ws: Workspace) : Tool {
         val start = (call.arguments["start_line"] as? Number)?.toInt() ?: 1
         val want = ((call.arguments["max_lines"] as? Number)?.toInt() ?: DEFAULT_LINES)
             .coerceIn(1, MAX_LINES)
-        val window = ws.openLines(path).use { lines ->
-            TextPaging.window(lines, start, want, ToolOutput.MAX - 200)
+        val page = ws.openLines(path).use { lines ->
+            TextPaging.page(lines, start, want, ToolOutput.MAX - 200)
         }
-        if (window.lines.isEmpty()) {
+        if (page.lines.isEmpty()) {
+            val total = page.totalLines
             return@runCatching ToolOutput.clamp(
-                "Only ${window.totalLines} line(s) in $path (start_line=$start is past the end).",
+                if (total != null) "Only $total line(s) in $path (start_line=$start is past the end)."
+                else "No lines in $path from start_line=$start.",
                 call.id
             )
         }
-        val more = window.lastLine < window.totalLines
         val header = buildString {
-            append(path).append(" (lines ").append(window.firstLine).append('–')
-                .append(window.lastLine).append(" of ").append(window.totalLines)
-            if (more || window.charTruncated) append(", truncated")
+            append(path).append(" (lines ").append(page.firstLine).append('–').append(page.lastLine)
+            page.totalLines?.let { append(" of ").append(it) }
+            if (page.charTruncated) append(", line truncated")
             append(')')
-            if (more) append("  → next: start_line=").append(window.lastLine + 1)
+            if (!page.reachedEnd) append("  → next: start_line=").append(page.lastLine + 1)
         }
-        ToolOutput.clamp(header + "\n" + window.lines.joinToString("\n"), call.id)
+        ToolOutput.clamp(header + "\n" + page.lines.joinToString("\n"), call.id)
     }.getOrElse { ToolOutput.error(call.id, it.message ?: "read failed") }
 
     private companion object {

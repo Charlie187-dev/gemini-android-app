@@ -2,6 +2,7 @@ package com.gemini.bridge.tools
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -57,6 +58,32 @@ class TextPagingTest {
     fun `replaceFirstLiteral replaces only the first hit`() {
         assertEquals("aYbXc", TextPaging.replaceFirstLiteral("aXbXc", "X", "Y"))
         assertEquals("abc", TextPaging.replaceFirstLiteral("abc", "zz", "Y"))
+    }
+
+    @Test
+    fun `page stops at the window without scanning the rest`() {
+        var consumed = 0
+        val it = (1..1_000_000).asSequence().map { "L$it" }.onEach { consumed++ }.iterator()
+        val p = TextPaging.page(it, 1, 10, 1000)
+        assertEquals(10, p.lines.size)
+        assertNull(p.totalLines)
+        assertTrue("consumed $consumed", consumed <= 12)
+    }
+
+    @Test
+    fun `page reaching EOF reports the total`() {
+        val p = TextPaging.page((1..5).asSequence().map { "l$it" }.iterator(), 3, 10, 1000)
+        assertEquals(listOf("l3", "l4", "l5"), p.lines)
+        assertEquals(3, p.firstLine)
+        assertEquals(5, p.lastLine)
+        assertEquals(5, p.totalLines)
+    }
+
+    @Test
+    fun `page past EOF is empty and reports the total`() {
+        val p = TextPaging.page((1..3).asSequence().map { "x" }.iterator(), 99, 10, 1000)
+        assertTrue(p.lines.isEmpty())
+        assertEquals(3, p.totalLines)
     }
 
     @Test

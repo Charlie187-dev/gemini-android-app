@@ -95,6 +95,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.gemini.app.R
+import com.gemini.app.ui.files.FileBrowserDialog
 import com.gemini.app.ui.settings.SettingsSheet
 import com.gemini.app.ui.settings.TermuxSetupDialog
 import com.gemini.app.ui.settings.ThemeMode
@@ -119,6 +120,7 @@ fun ChatScreen(
     var showChats by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
     var showTermuxGuide by remember { mutableStateOf(false) }
+    var showFiles by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     LaunchedEffect(Unit) {
@@ -194,7 +196,8 @@ fun ChatScreen(
                     onClose = { scope.launch { drawerState.close() } },
                     onOpenSettings = { showSettings = true },
                     onOpenChats = { showChats = true },
-                    onOpenAbout = { showAbout = true }
+                    onOpenAbout = { showAbout = true },
+                    onOpenFiles = { showFiles = true }
                 )
             }
         }
@@ -428,6 +431,13 @@ fun ChatScreen(
                     TermuxSetupDialog(
                         viewModel = viewModel,
                         onDismiss = { showTermuxGuide = false }
+                    )
+                }
+
+                if (showFiles) {
+                    FileBrowserDialog(
+                        viewModel = viewModel,
+                        onDismiss = { showFiles = false }
                     )
                 }
             }

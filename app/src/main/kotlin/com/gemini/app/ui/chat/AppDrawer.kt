@@ -57,7 +57,8 @@ fun AppDrawer(
     onClose: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenChats: () -> Unit,
-    onOpenAbout: () -> Unit
+    onOpenAbout: () -> Unit,
+    onOpenFiles: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val workspaceLabel by viewModel.workspaceLabel.collectAsState()
@@ -112,6 +113,9 @@ fun AppDrawer(
         }
         DrawerItem(Icons.Default.Folder, "Pick project folder") {
             onClose(); folderLauncher.launch(null)
+        }
+        DrawerItem(Icons.Default.Article, "Browse workspace files") {
+            onClose(); onOpenFiles()
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

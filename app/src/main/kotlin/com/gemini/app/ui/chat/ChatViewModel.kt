@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.gemini.bridge.Attachment
 import com.gemini.bridge.RestGeminiCore
+import com.gemini.bridge.workspace.Workspace
 import com.gemini.domain.GeminiEvent
 import com.gemini.domain.GeminiMessage
 import com.gemini.domain.GeminiResult
@@ -188,6 +189,28 @@ class ChatViewModel(private val core: RestGeminiCore) : ViewModel() {
             val ok = withContext(Dispatchers.IO) { core.resumeChat(name) }
             if (!ok) _error.value = "Could not resume \"$name\""
         }
+    }
+
+    // --- workspace browsing (blocking; call on Dispatchers.IO) ---
+
+    fun listWorkspace(path: String): List<Workspace.Entry> = core.workspace.list(path)
+
+    fun openWorkspaceLines(path: String): Workspace.LineStream? =
+        runCatching { core.workspace.openLines(path) }.getOrNull()
+
+    /** 1-based number of the first line containing [query], case-insensitive. */
+    fun findInWorkspaceFile(path: String, query: String): Int? {
+        if (query.isEmpty()) return null
+        val stream = runCatching { core.workspace.openLines(path) }.getOrNull() ?: return null
+        stream.use { lines ->
+            var number = 0
+            while (lines.hasNext()) {
+                val line = lines.next()
+                number++
+                if (line.contains(query, ignoreCase = true)) return number
+            }
+        }
+        return null
     }
 
     fun sendMessage(text: String) {

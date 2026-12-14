@@ -68,6 +68,63 @@ internal object TextPaging {
         return Window(out, start, index, charTruncated)
     }
 
+    data class Page(
+        val lines: List<String>,
+        /** 1-based line number of the first collected line. */
+        val firstLine: Int,
+        /** True when a collected line was cut short by the character cap. */
+        val charTruncated: Boolean,
+        /** Total line count, only known when the source was read to the end. */
+        val totalLines: Int?
+    ) {
+        val lastLine: Int get() = if (lines.isEmpty()) firstLine - 1 else firstLine + lines.size - 1
+        val reachedEnd: Boolean get() = totalLines != null
+    }
+
+    /**
+     * Like [window] but stops as soon as the requested page is complete
+     * (plus one peek to know whether more lines follow). That makes each call
+     * O(page), not O(file) — the difference between 20 ms and several seconds
+     * on a multi-hundred-MB file. [Page.totalLines] is only set when the page
+     * happens to reach the end of the source.
+     */
+    fun page(
+        lines: Iterator<String>,
+        startLine: Int,
+        maxLines: Int,
+        maxChars: Int
+    ): Page {
+        val start = maxOf(1, startLine)
+        val maxL = maxOf(1, maxLines)
+        val maxC = maxOf(1, maxChars)
+        val out = mutableListOf<String>()
+        var index = 0
+        var chars = 0
+        var charTruncated = false
+        var total: Int? = null
+        while (lines.hasNext()) {
+            val line = lines.next()
+            index++
+            if (index < start) continue
+            if (out.size >= maxL || charTruncated) {
+                // One line beyond the page proves there is more; do not keep reading.
+                return Page(out, start, charTruncated, null)
+            }
+            val remaining = maxC - chars
+            if (line.length <= remaining) {
+                out.add(line)
+                chars += line.length + 1
+            } else if (out.isEmpty()) {
+                out.add(clampChars(line, remaining))
+                charTruncated = true
+            } else {
+                charTruncated = true
+            }
+        }
+        total = index
+        return Page(out, start, charTruncated, total)
+    }
+
     /** Non-overlapping literal occurrences of [needle] in [text]. */
     fun countOccurrences(text: String, needle: String): Int {
         if (needle.isEmpty()) return 0

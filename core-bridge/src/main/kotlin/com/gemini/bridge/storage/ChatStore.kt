@@ -55,7 +55,7 @@ class ChatStore(context: Context) {
             .put("savedAt", System.currentTimeMillis())
             .put("turns", turnsJson)
             .put("messages", msgsJson)
-        File(this.root, "$safe.json").writeText(root.toString())
+        writeAtomic(File(this.root, "$safe.json"), root.toString())
     }
 
     fun load(name: String): Snapshot? {
@@ -89,7 +89,22 @@ class ChatStore(context: Context) {
             .put("savedAt", System.currentTimeMillis())
             .put("turns", turnsJson)
             .put("messages", msgsJson)
-        runCatching { currentFile.writeText(root.toString()) }
+        // Write-then-rename: a process kill mid-write must not leave a
+        // half-serialised autosave that fails to parse on next launch.
+        runCatching { writeAtomic(currentFile, root.toString()) }
+    }
+
+    private fun writeAtomic(target: File, text: String) {
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(target)) {
+            // Some SAF-ish/external dirs refuse rename over an existing file.
+            target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        }
     }
 
     fun loadCurrent(): Snapshot? {
