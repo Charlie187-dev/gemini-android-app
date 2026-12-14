@@ -41,6 +41,9 @@ class ChatViewModel(private val core: RestGeminiCore) : ViewModel() {
     private val _pendingCall = MutableStateFlow<ToolCall?>(null)
     val pendingCall: StateFlow<ToolCall?> = _pendingCall.asStateFlow()
 
+    private val _pendingDiff = MutableStateFlow<String?>(null)
+    val pendingDiff: StateFlow<String?> = _pendingDiff.asStateFlow()
+
     private val _model = MutableStateFlow(core.currentModel())
     val model: StateFlow<String> = _model.asStateFlow()
 
@@ -89,6 +92,7 @@ class ChatViewModel(private val core: RestGeminiCore) : ViewModel() {
     val pendingAttachments: StateFlow<List<PendingAttachment>> = _pendingAttachments.asStateFlow()
 
     private var sendJob: Job? = null
+    private var diffJob: Job? = null
     private var lastUserPrompt: String? = null
 
     val availableTools: List<ToolSpec> get() = core.availableTools()
@@ -115,9 +119,20 @@ class ChatViewModel(private val core: RestGeminiCore) : ViewModel() {
                         val idx = _messages.indexOfLast { it.id == ev.message.id }
                         if (idx >= 0) _messages[idx] = ev.message else _messages.add(ev.message)
                     }
-                    is GeminiEvent.ToolCallPending -> _pendingCall.value = ev.call
+                    is GeminiEvent.ToolCallPending -> {
+                        _pendingCall.value = ev.call
+                        // Build the approval preview off the main thread; the
+                        // card shows the arguments immediately and the diff
+                        // appears when it is ready.
+                        diffJob?.cancel()
+                        _pendingDiff.value = null
+                        diffJob = viewModelScope.launch {
+                            _pendingDiff.value = core.previewToolCall(ev.call)
+                        }
+                    }
                     is GeminiEvent.ToolCallCompleted -> {
                         if (_pendingCall.value?.id == ev.result.callId) _pendingCall.value = null
+                        _pendingDiff.value = null
                     }
                     is GeminiEvent.Thinking -> _thinking.value = ev.label
                     is GeminiEvent.Notice -> _error.value = ev.message
@@ -329,9 +344,11 @@ class ChatViewModel(private val core: RestGeminiCore) : ViewModel() {
     fun cancelSend() {
         sendJob?.cancel()
         sendJob = null
+        diffJob?.cancel()
         _isLoading.value = false
         _thinking.value = null
         _pendingCall.value = null
+        _pendingDiff.value = null
     }
 
     fun regenerateLast() {
@@ -350,6 +367,7 @@ class ChatViewModel(private val core: RestGeminiCore) : ViewModel() {
     fun approve(callId: String, always: Boolean) {
         val decision = if (always) ToolDecision.AlwaysApprove else ToolDecision.Approve
         _pendingCall.value = null
+        _pendingDiff.value = null
         viewModelScope.launch {
             core.resolveToolDecision(callId, decision)
             if (always) _autoApprove.value = true
@@ -358,6 +376,7 @@ class ChatViewModel(private val core: RestGeminiCore) : ViewModel() {
 
     fun reject(callId: String, reason: String = "user declined") {
         _pendingCall.value = null
+        _pendingDiff.value = null
         viewModelScope.launch {
             core.resolveToolDecision(callId, ToolDecision.Reject(reason))
         }

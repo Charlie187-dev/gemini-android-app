@@ -6,6 +6,7 @@ import android.util.Base64
 import android.util.Log
 import com.gemini.bridge.termux.TermuxBridge
 import com.gemini.bridge.tools.DeleteFileTool
+import com.gemini.bridge.tools.Diff
 import com.gemini.bridge.tools.EditFileTool
 import com.gemini.bridge.tools.GenerateImageTool
 import com.gemini.bridge.tools.GlobTool
@@ -410,6 +411,34 @@ class RestGeminiCore(
     override suspend fun loadHistory(): List<GeminiMessage> = uiMessages.toList()
 
     // --- tool call flow ---
+
+    /**
+     * Preview of a tool call awaiting approval: a unified diff for file
+     * writes/edits, null for tools with nothing useful to show. Does file
+     * I/O, so it switches to IO itself; safe to call from the UI scope.
+     */
+    suspend fun previewToolCall(call: ToolCall): String? = withContext(Dispatchers.IO) {
+        when (call.name) {
+            "write_file" -> {
+                val path = call.arguments["path"] as? String ?: return@withContext null
+                val content = call.arguments["content"] as? String ?: return@withContext null
+                if (!workspace.exists(path)) {
+                    "New file: $path\n" + Diff.of("", content, path)
+                } else {
+                    val before = runCatching { workspace.read(path) }.getOrNull()
+                        ?: return@withContext "Updating $path\n(existing file is too large to preview)"
+                    Diff.of(before, content, path)
+                }
+            }
+            "edit_file" -> {
+                val path = call.arguments["path"] as? String ?: return@withContext null
+                val old = call.arguments["old"] as? String ?: return@withContext null
+                val new = call.arguments["new"] as? String ?: return@withContext null
+                Diff.of(old, new, "$path · replacement")
+            }
+            else -> null
+        }
+    }
 
     private suspend fun runSingleCall(call: ToolCall): ToolCallResult {
         val tool = registry.get(call.name)

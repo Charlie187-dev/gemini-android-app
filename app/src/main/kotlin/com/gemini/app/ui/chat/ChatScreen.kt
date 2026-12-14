@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -38,6 +39,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Autorenew
@@ -137,6 +140,7 @@ fun ChatScreen(
     val isLoading by viewModel.isLoading.collectAsState()
     val error by viewModel.error.collectAsState()
     val pendingCall by viewModel.pendingCall.collectAsState()
+    val pendingDiff by viewModel.pendingDiff.collectAsState()
     val model by viewModel.model.collectAsState()
     val availableModels by viewModel.availableModels.collectAsState()
     val workspaceLabel by viewModel.workspaceLabel.collectAsState()
@@ -390,6 +394,7 @@ fun ChatScreen(
                     ToolApprovalCard(
                         name = call.name,
                         arguments = call.arguments,
+                        diff = pendingDiff,
                         onApprove = { viewModel.approve(call.id, always = false) },
                         onAlwaysApprove = { viewModel.approve(call.id, always = true) },
                         onReject = { viewModel.reject(call.id) }
@@ -935,6 +940,7 @@ private fun copyText(context: android.content.Context, text: String) {
 private fun ToolApprovalCard(
     name: String,
     arguments: Map<String, Any?>,
+    diff: String?,
     onApprove: () -> Unit,
     onAlwaysApprove: () -> Unit,
     onReject: () -> Unit
@@ -966,6 +972,8 @@ private fun ToolApprovalCard(
                 )
                 Spacer(Modifier.size(6.dp))
                 arguments.forEach { (k, v) ->
+                    // The diff below already shows file content/replacements.
+                    if (diff != null && k in setOf("content", "old", "new")) return@forEach
                     val str = v?.toString().orEmpty()
                     val rendered = if (str.length > 200) str.substring(0, 200) + "…" else str
                     Text(
@@ -973,6 +981,39 @@ private fun ToolApprovalCard(
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                if (diff != null) {
+                    Spacer(Modifier.size(8.dp))
+                    val (head, body) = remember(diff) { extractDiff(diff) }
+                    if (head.isNotBlank()) {
+                        Text(
+                            head,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 240.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .verticalScroll(rememberScrollState())
+                                .padding(vertical = 4.dp)
+                        ) {
+                            if (body != null) DiffView(body)
+                            else Text(
+                                diff,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFamily = FontFamily.Monospace
+                                ),
+                                modifier = Modifier.padding(horizontal = 8.dp)
+                            )
+                        }
+                    }
                 }
                 Spacer(Modifier.size(12.dp))
                 Row(
