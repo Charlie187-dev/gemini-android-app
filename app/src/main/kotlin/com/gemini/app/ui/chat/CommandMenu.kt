@@ -48,9 +48,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +60,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal data class QuickAction(
     val id: String,
@@ -304,9 +309,16 @@ fun ChatsDialog(
     onResumed: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf("") }
-    var entries by remember { mutableStateOf(viewModel.listSavedChats()) }
+    var entries by remember { mutableStateOf<List<com.gemini.bridge.storage.ChatStore.Entry>>(emptyList()) }
+    var reloadToken by remember { mutableStateOf(0) }
     val fmt = remember { java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()) }
+
+    // Listing chats parses JSON files: never on the main thread.
+    LaunchedEffect(reloadToken) {
+        entries = withContext(Dispatchers.IO) { viewModel.listSavedChats() }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -326,10 +338,13 @@ fun ChatsDialog(
                     TextButton(
                         enabled = name.isNotBlank(),
                         onClick = {
-                            viewModel.saveChat(name.trim())
-                            entries = viewModel.listSavedChats()
+                            val trimmed = name.trim()
                             name = ""
-                            toast(context, "Saved")
+                            scope.launch {
+                                withContext(Dispatchers.IO) { viewModel.saveChat(trimmed) }
+                                reloadToken++
+                                toast(context, "Saved")
+                            }
                         }
                     ) { Text("Save") }
                 }
@@ -368,8 +383,10 @@ fun ChatsDialog(
                                     Text("Resume")
                                 }
                                 TextButton(onClick = {
-                                    viewModel.deleteChat(entry.name)
-                                    entries = viewModel.listSavedChats()
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) { viewModel.deleteChat(entry.name) }
+                                        reloadToken++
+                                    }
                                 }) {
                                     Icon(Icons.Default.Delete, null, modifier = Modifier.size(16.dp))
                                 }

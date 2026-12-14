@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -55,7 +56,9 @@ fun MarkdownText(
 ) {
     val context = LocalContext.current
     Column(modifier = modifier) {
-        val segments = splitCodeFences(text)
+        // Re-parsing on every recomposition (scroll, selection, theme change)
+        // is wasted work for long messages; only the text itself matters.
+        val segments = remember(text) { splitCodeFences(text) }
         segments.forEachIndexed { i, seg ->
             if (i > 0) Spacer(Modifier.padding(vertical = 2.dp))
             when (seg) {
@@ -171,7 +174,7 @@ private fun renderProse(body: String, baseColor: androidx.compose.ui.graphics.Co
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
-            trimmed.matches(Regex("^(-{3,}|\\*{3,}|_{3,})$")) -> Surface(
+            HR_REGEX.matches(trimmed) -> Surface(
                 color = MaterialTheme.colorScheme.outlineVariant,
                 modifier = Modifier.fillMaxWidth().height(1.dp).padding(vertical = 6.dp)
             ) {}
@@ -199,8 +202,8 @@ private fun renderProse(body: String, baseColor: androidx.compose.ui.graphics.Co
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
-            Regex("^\\d+\\. ").containsMatchIn(trimmed) -> {
-                val m = Regex("^(\\d+)\\. (.*)").find(trimmed)
+            NUMBERED_START_REGEX.containsMatchIn(trimmed) -> {
+                val m = NUMBERED_FULL_REGEX.find(trimmed)
                 if (m != null) {
                     Row {
                         Text("${m.groupValues[1]}. ", color = baseColor)
@@ -215,14 +218,39 @@ private fun renderProse(body: String, baseColor: androidx.compose.ui.graphics.Co
                 }
             }
             trimmed.isEmpty() -> Spacer(Modifier.padding(vertical = 3.dp))
-            else -> ProseText(
-                annotateInline(raw, baseColor),
-                color = baseColor,
-                style = MaterialTheme.typography.bodyMedium
-            )
+            else -> {
+                // Group a run of plain lines into one Text: a long prose dump
+                // otherwise becomes one composable node per line, which is
+                // what makes big messages scroll like molasses.
+                val group = StringBuilder(raw)
+                var j = i + 1
+                while (j < lines.size && isPlainLine(lines[j])) {
+                    group.append('\n').append(lines[j])
+                    j++
+                }
+                ProseText(
+                    annotateInline(group.toString(), baseColor),
+                    color = baseColor,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                i = j - 1
+            }
         }
         i++
     }
+}
+
+/** True for a line that the renderer would show as ordinary prose. */
+private fun isPlainLine(raw: String): Boolean {
+    val t = raw.trimStart()
+    if (t.isEmpty()) return false
+    if (t.startsWith("|")) return false
+    if (t.startsWith("# ") || t.startsWith("## ") || t.startsWith("### ")) return false
+    if (t.startsWith("> ")) return false
+    if (t.startsWith("- ") || t.startsWith("* ")) return false
+    if (HR_REGEX.matches(t)) return false
+    if (NUMBERED_START_REGEX.containsMatchIn(t)) return false
+    return true
 }
 
 private fun isTableSeparator(line: String): Boolean {
@@ -349,7 +377,7 @@ private fun splitCodeFences(text: String): List<Segment> {
     val buf = StringBuilder()
     while (i < lines.size) {
         val line = lines[i]
-        val fence = Regex("^\\s*```([\\w+-]*)\\s*$").matchEntire(line)
+        val fence = FENCE_OPEN_REGEX.matchEntire(line)
         if (fence != null) {
             if (buf.isNotEmpty()) {
                 out += Segment.Text(buf.toString().trimEnd('\n'))
@@ -360,7 +388,7 @@ private fun splitCodeFences(text: String): List<Segment> {
             i++
             while (i < lines.size) {
                 val inner = lines[i]
-                if (Regex("^\\s*```\\s*$").matchEntire(inner) != null) { i++; break }
+                if (FENCE_CLOSE_REGEX.matchEntire(inner) != null) { i++; break }
                 code.appendLine(inner)
                 i++
             }
@@ -426,11 +454,10 @@ private fun annotateInline(line: String, baseColor: androidx.compose.ui.graphics
                         i = paren + 1
                     } else { append(c); i++ }
                 }
-                // Bare URLs (http://, https://).
-                c == 'h' && line.startsWith("http", i) && run {
-                    val rest = line.substring(i)
-                    rest.startsWith("http://") || rest.startsWith("https://")
-                } -> {
+                // Bare URLs (http://, https://). Checked in place — the old
+                // version allocated the rest of the line per 'h' character,
+                // which went quadratic on long lines.
+                c == 'h' && (line.startsWith("http://", i) || line.startsWith("https://", i)) -> {
                     val end = findUrlEnd(line, i)
                     val url = line.substring(i, end)
                     pushStringAnnotation(tag = URL_TAG, annotation = url)
@@ -464,6 +491,14 @@ private fun findUrlEnd(line: String, start: Int): Int {
 }
 
 private const val URL_TAG = "URL"
+
+// Compiled once: renderProse used to build these per line, which a 10k-line
+// message turns into 10k regex compilations per frame.
+private val HR_REGEX = Regex("^(-{3,}|\\*{3,}|_{3,})$")
+private val NUMBERED_START_REGEX = Regex("^\\d+\\. ")
+private val NUMBERED_FULL_REGEX = Regex("^(\\d+)\\. (.*)")
+private val FENCE_OPEN_REGEX = Regex("^\\s*```([\\w+-]*)\\s*$")
+private val FENCE_CLOSE_REGEX = Regex("^\\s*```\\s*$")
 
 // Link colour — kept as a top-level constant so annotateInline stays pure (no
 // @Composable context needed). Matches Material 3 primary on both themes

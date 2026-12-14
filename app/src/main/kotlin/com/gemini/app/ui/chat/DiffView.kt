@@ -7,9 +7,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 
 private const val MARKER = "@@DIFF@@"
@@ -35,6 +39,24 @@ fun DiffView(diff: String, modifier: Modifier = Modifier) {
     val minusBg = Color(0x33D64545) // red 20%
     val plusFg = Color(0xFF7EE2A6)
     val minusFg = Color(0xFFFFA8A8)
+    val neutralFg = MaterialTheme.colorScheme.onSurface
+
+    // One annotated Text for the whole body instead of a composable per line:
+    // a 400-line diff used to cost 400 layout nodes every time it scrolled.
+    val annotated = remember(body, darkBg, plusBg, minusBg, plusFg, minusFg, neutralFg) {
+        buildAnnotatedString {
+            body.lineSequence().forEach { line ->
+                if (line.isEmpty()) return@forEach
+                val (bg, fg) = when (line.firstOrNull()) {
+                    '+' -> plusBg to plusFg
+                    '-' -> minusBg to minusFg
+                    else -> Color.Transparent to neutralFg
+                }
+                withStyle(SpanStyle(background = bg, color = fg)) { append(line) }
+                append('\n')
+            }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -49,22 +71,12 @@ fun DiffView(diff: String, modifier: Modifier = Modifier) {
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
             )
         }
-        body.split('\n').forEach { line ->
-            if (line.isEmpty()) return@forEach
-            val (bg, fg) = when (line.firstOrNull()) {
-                '+' -> plusBg to plusFg
-                '-' -> minusBg to minusFg
-                else -> Color.Transparent to MaterialTheme.colorScheme.onSurface
-            }
-            Text(
-                line,
-                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                color = fg,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(bg)
-                    .padding(horizontal = 10.dp, vertical = 1.dp)
-            )
-        }
+        Text(
+            annotated,
+            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+        )
     }
 }

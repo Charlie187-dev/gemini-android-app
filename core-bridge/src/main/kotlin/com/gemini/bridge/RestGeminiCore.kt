@@ -35,6 +35,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -384,7 +385,10 @@ class RestGeminiCore(
             GeminiResult.Error(t.message ?: "Network error")
         } finally {
             emitThinking(null)
-            persistCurrentIfEnabled()
+            // Serialising the whole conversation to JSON on the main thread is
+            // exactly how a long chat with big tool outputs janks. Keep it on
+            // IO and let it finish even if the send was cancelled.
+            withContext(NonCancellable + Dispatchers.IO) { persistCurrentIfEnabled() }
         }
     }
 
@@ -424,15 +428,19 @@ class RestGeminiCore(
         _events.tryEmit(GeminiEvent.ToolCallPending(call))
 
         val decision = decide(tool, call)
-        val result = when (decision) {
-            ToolDecision.Approve -> tool.execute(call)
-            ToolDecision.AlwaysApprove -> {
-                autoApproveDestructive = true
-                tool.execute(call)
+        // Tools do disk I/O (and shell waits) — never on the main thread, or a
+        // big read/write freezes the UI and trips Android's ANR watchdog.
+        val result = withContext(Dispatchers.IO) {
+            when (decision) {
+                ToolDecision.Approve -> tool.execute(call)
+                ToolDecision.AlwaysApprove -> {
+                    autoApproveDestructive = true
+                    tool.execute(call)
+                }
+                is ToolDecision.Reject -> ToolCallResult(
+                    call.id, false, "Rejected by user: ${decision.reason}"
+                )
             }
-            is ToolDecision.Reject -> ToolCallResult(
-                call.id, false, "Rejected by user: ${decision.reason}"
-            )
         }
         return completeCall(call, result)
     }

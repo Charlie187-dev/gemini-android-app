@@ -6,7 +6,9 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.webkit.MimeTypeMap
 import androidx.documentfile.provider.DocumentFile
+import java.io.BufferedReader
 import java.io.File
+import java.io.InputStreamReader
 
 /**
  * Workspace rooted at either a [File] on the app's external files dir (the
@@ -149,12 +151,74 @@ class Workspace(private val context: Context) {
         return cur
     }
 
+    fun exists(path: String): Boolean = resolve(path) != null
+
+    /**
+     * Reads a whole file as UTF-8. Used by editing tools, which need the full
+     * text to rewrite it safely, so a file beyond [MAX_READ_CHARS] is refused
+     * with an explanation instead of letting the process die on an OOM.
+     */
     fun read(path: String): String {
         val file = resolve(path) ?: throw IllegalArgumentException("Not found: $path")
         if (file.isDirectory) throw IllegalArgumentException("Is a directory: $path")
-        return context.contentResolver.openInputStream(file.uri)?.use {
-            it.readBytes().toString(Charsets.UTF_8)
-        } ?: throw IllegalStateException("Cannot read $path")
+        val stream = context.contentResolver.openInputStream(file.uri)
+            ?: throw IllegalStateException("Cannot read $path")
+        stream.use { input ->
+            val reader = InputStreamReader(input, Charsets.UTF_8)
+            val sb = StringBuilder()
+            val buf = CharArray(16 * 1024)
+            while (true) {
+                val n = reader.read(buf)
+                if (n < 0) break
+                sb.append(buf, 0, n)
+                if (sb.length > MAX_READ_CHARS) throw IllegalStateException(
+                    "File too large to open whole: $path (over ${MAX_READ_CHARS / 1_000_000} MB chars). " +
+                        "Use read_file paging, grep, or run_shell_command (sed/head) instead."
+                )
+            }
+            return sb.toString()
+        }
+    }
+
+    /**
+     * Opens a file for line-by-line streaming. The caller must [LineStream.close]
+     * it (prefer `use {}`); nothing is buffered beyond the current line, so
+     * multi-hundred-MB files are fine.
+     */
+    fun openLines(path: String): LineStream {
+        val file = resolve(path) ?: throw IllegalArgumentException("Not found: $path")
+        if (file.isDirectory) throw IllegalArgumentException("Is a directory: $path")
+        val stream = context.contentResolver.openInputStream(file.uri)
+            ?: throw IllegalStateException("Cannot read $path")
+        return LineStream(InputStreamReader(stream, Charsets.UTF_8).buffered())
+    }
+
+    /** Iterator over a file's lines that owns and closes the underlying stream. */
+    class LineStream internal constructor(private val reader: BufferedReader) :
+        Iterator<String>, java.io.Closeable {
+
+        private var pending: String? = null
+        private var done = false
+
+        private fun advance() {
+            if (done || pending != null) return
+            val line = reader.readLine()
+            if (line == null) done = true else pending = line
+        }
+
+        override fun hasNext(): Boolean {
+            advance()
+            return !done
+        }
+
+        override fun next(): String {
+            advance()
+            val line = pending ?: throw NoSuchElementException()
+            pending = null
+            return line
+        }
+
+        override fun close() = reader.close()
     }
 
     fun write(path: String, content: String): Entry {
@@ -240,5 +304,10 @@ class Workspace(private val context: Context) {
         val parts = normalized.split('/')
         for (p in parts) if (p.isEmpty() || p == "." || p == "..") return null
         return parts
+    }
+
+    private companion object {
+        /** Whole-file read cap (~8 MB of chars) before tools must page instead. */
+        const val MAX_READ_CHARS = 8_000_000
     }
 }

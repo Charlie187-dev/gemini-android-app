@@ -9,16 +9,49 @@ import com.gemini.domain.ToolSpec
 class ReadFileTool(private val ws: Workspace) : Tool {
     override val spec = ToolSpec(
         name = "read_file",
-        description = "Read the contents of a UTF-8 text file inside the workspace.",
+        description = "Read a UTF-8 text file inside the workspace. Large files are " +
+            "paged: 400 lines per call by default, 16k characters overall. Use " +
+            "start_line / max_lines to walk through a big file; the header tells " +
+            "you the next start_line.",
         category = ToolCategory.FILES,
         destructive = false,
-        parameters = stringParam("path", "Relative path inside the workspace")
+        parameters = objectParams(
+            "path" to stringProp("Relative path inside the workspace"),
+            "start_line" to integerProp("1-based first line to read (default 1)"),
+            "max_lines" to integerProp("Lines to return (default 400, max 2000)"),
+            required = listOf("path")
+        )
     )
 
     override suspend fun execute(call: ToolCall): ToolCallResult = runCatching {
         val path = call.arguments["path"] as? String ?: error("path is required")
-        ToolOutput.clamp(ws.read(path), call.id)
+        val start = (call.arguments["start_line"] as? Number)?.toInt() ?: 1
+        val want = ((call.arguments["max_lines"] as? Number)?.toInt() ?: DEFAULT_LINES)
+            .coerceIn(1, MAX_LINES)
+        val window = ws.openLines(path).use { lines ->
+            TextPaging.window(lines, start, want, ToolOutput.MAX - 200)
+        }
+        if (window.lines.isEmpty()) {
+            return@runCatching ToolOutput.clamp(
+                "Only ${window.totalLines} line(s) in $path (start_line=$start is past the end).",
+                call.id
+            )
+        }
+        val more = window.lastLine < window.totalLines
+        val header = buildString {
+            append(path).append(" (lines ").append(window.firstLine).append('–')
+                .append(window.lastLine).append(" of ").append(window.totalLines)
+            if (more || window.charTruncated) append(", truncated")
+            append(')')
+            if (more) append("  → next: start_line=").append(window.lastLine + 1)
+        }
+        ToolOutput.clamp(header + "\n" + window.lines.joinToString("\n"), call.id)
     }.getOrElse { ToolOutput.error(call.id, it.message ?: "read failed") }
+
+    private companion object {
+        const val DEFAULT_LINES = 400
+        const val MAX_LINES = 2_000
+    }
 }
 
 class WriteFileTool(private val ws: Workspace) : Tool {
@@ -37,11 +70,15 @@ class WriteFileTool(private val ws: Workspace) : Tool {
     override suspend fun execute(call: ToolCall): ToolCallResult = runCatching {
         val path = call.arguments["path"] as? String ?: error("path is required")
         val content = call.arguments["content"] as? String ?: error("content is required")
-        val before = runCatching { ws.read(path) }.getOrNull()
+        val existed = ws.exists(path)
+        // The old text only feeds the diff preview. If it can't be read (too
+        // big, binary), still write, just without a before/after diff.
+        val before = if (existed) runCatching { ws.read(path) }.getOrNull() else null
         val entry = ws.write(path, content)
-        val diff = Diff.of(before.orEmpty(), content, entry.path)
-        val header = if (before == null) "Created ${entry.path} (${entry.size} B)"
-                     else "Updated ${entry.path} (${entry.size} B)"
+        val header = if (existed) "Updated ${entry.path} (${entry.size} B)"
+                     else "Created ${entry.path} (${entry.size} B)"
+        val diff = if (existed && before == null) "(previous content unreadable — diff skipped)"
+                   else Diff.of(before.orEmpty(), content, entry.path)
         ToolOutput.clamp("$header\n$diff", call.id)
     }.getOrElse { ToolOutput.error(call.id, it.message ?: "write failed") }
 }
@@ -67,12 +104,15 @@ class EditFileTool(private val ws: Workspace) : Tool {
         val old = call.arguments["old"] as? String ?: error("old is required")
         val new = call.arguments["new"] as? String ?: error("new is required")
         val replaceAll = (call.arguments["replace_all"] as? Boolean) ?: false
+        if (old.isEmpty()) error("old must not be empty")
         val current = ws.read(path)
-        val count = current.split(old).size - 1
+        // Literal counting/replacement: no regex compile and no split() of a
+        // huge file into an equally huge list of parts.
+        val count = TextPaging.countOccurrences(current, old)
         if (count == 0) error("old string not found in $path")
         if (count > 1 && !replaceAll) error("old string is not unique ($count matches); set replace_all=true")
         val updated = if (replaceAll) current.replace(old, new)
-            else current.replaceFirst(Regex.escape(old).toRegex(), Regex.escapeReplacement(new))
+            else TextPaging.replaceFirstLiteral(current, old, new)
         ws.write(path, updated)
         val diff = Diff.of(current, updated, path)
         ToolOutput.clamp("Replaced $count occurrence(s) in $path\n$diff", call.id)
@@ -129,6 +169,11 @@ internal fun stringProp(description: String) = mapOf(
 
 internal fun booleanProp(description: String) = mapOf(
     "type" to "boolean",
+    "description" to description
+)
+
+internal fun integerProp(description: String) = mapOf(
+    "type" to "integer",
     "description" to description
 )
 

@@ -184,7 +184,8 @@ class ChatViewModel(private val core: RestGeminiCore) : ViewModel() {
     fun resumeChat(name: String) {
         viewModelScope.launch {
             _messages.clear()
-            val ok = core.resumeChat(name)
+            // Parsing a saved conversation is disk work; keep it off main.
+            val ok = withContext(Dispatchers.IO) { core.resumeChat(name) }
             if (!ok) _error.value = "Could not resume \"$name\""
         }
     }

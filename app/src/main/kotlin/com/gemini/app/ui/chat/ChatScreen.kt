@@ -172,10 +172,16 @@ fun ChatScreen(
     // the last message grows without changing `messages.size`, so include it
     // as a key to keep the view pinned to the bottom during streaming.
     val tailText = messages.lastOrNull()?.text
-    LaunchedEffect(messages.size, tailText, thinking, error) {
+    LaunchedEffect(messages.size, tailText, thinking, error, isLoading) {
         if (isNearBottom) {
             val target = messages.size - 1 + extraTail(thinking, error)
-            if (target >= 0) listState.animateScrollToItem(target)
+            if (target >= 0) {
+                // Streaming grows the last bubble on every chunk; an animated
+                // scroll restarted per chunk stutters. Snap while loading,
+                // animate for actual new messages.
+                if (isLoading) listState.scrollToItem(target)
+                else listState.animateScrollToItem(target)
+            }
         }
     }
 
@@ -365,7 +371,8 @@ fun ChatScreen(
                 if (!isNearBottom && messages.size > 1) {
                     SmallFloatingActionButton(
                         onClick = {
-                            scope.launch { listState.animateScrollToItem(messages.size - 1) }
+                            val target = messages.size - 1 + extraTail(thinking, error)
+                            scope.launch { listState.animateScrollToItem(target) }
                         },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)

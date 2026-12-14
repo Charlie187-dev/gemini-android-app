@@ -81,19 +81,33 @@ class GrepTool(private val ws: Workspace) : Tool {
         for (entry in ws.walk(base)) {
             if (entry.isDir) continue
             if (globRegex != null && !globRegex.matches(entry.name)) continue
-            val text = runCatching { ws.read(entry.path) }.getOrNull() ?: continue
-            text.lineSequence().forEachIndexed { idx, line ->
-                if (regex.containsMatchIn(line)) {
-                    results.append(entry.path).append(':').append(idx + 1).append(": ")
-                        .append(line).append('\n')
-                    shown++
+            // Stream the file instead of loading it whole: a grep over a big
+            // tree must not OOM on the first multi-hundred-MB file.
+            val stream = runCatching { ws.openLines(entry.path) }.getOrNull() ?: continue
+            try {
+                var idx = 0
+                while (shown < limit && stream.hasNext()) {
+                    val line = stream.next()
+                    idx++
+                    if (regex.containsMatchIn(line)) {
+                        results.append(entry.path).append(':').append(idx).append(": ")
+                            .append(TextPaging.clampChars(line, MAX_MATCH_CHARS)).append('\n')
+                        shown++
+                    }
                 }
+            } finally {
+                runCatching { stream.close() }
             }
             if (shown >= limit) break
         }
         if (shown == 0) ToolOutput.clamp("(no matches)", call.id)
         else ToolOutput.clamp(results.toString().trimEnd(), call.id)
     }.getOrElse { ToolOutput.error(call.id, it.message ?: "grep failed") }
+
+    private companion object {
+        /** Longest matching line echoed back per hit (minified files are one giant line). */
+        const val MAX_MATCH_CHARS = 500
+    }
 
     private fun filenameGlobRegex(glob: String): Regex {
         val sb = StringBuilder("^")
